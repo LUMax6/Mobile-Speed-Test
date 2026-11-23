@@ -238,6 +238,7 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<TextView>(R.id.main_activity_speed_digits_textview).setText("-")
         findViewById<TextView>(R.id.main_activity_speed_accuracy).setText(R.string.speed_accuracy_unavailable)
+        findViewById<TextView>(R.id.main_activity_data_age).setText(R.string.location_age_unavailable)
         findViewById<TextView>(R.id.main_activity_config_speed_unit_textview).setText(speedUnitName)
         findViewById<TextView>(R.id.main_activity_speed_unit_textview).setText(speedUnitName)
 
@@ -554,7 +555,12 @@ class MainActivity : AppCompatActivity() {
      * > 一時間に千八百五十二メートルの速さ
      */
     fun updateLocation(location:Location) {
-        SpeedLog.append(location)
+        val receivedElapsedNanos = android.os.SystemClock.elapsedRealtimeNanos()
+        val ageMs = location.ageAtReceiptMs(receivedElapsedNanos)
+        SpeedLog.append(location, receivedElapsedNanos)
+        findViewById<TextView>(R.id.main_activity_data_age).text = ageMs?.let {
+            getString(R.string.location_age, it)
+        } ?: getString(R.string.location_age_unavailable)
         val speedUnit:Int = PreferenceManager.getDefaultSharedPreferences(this).getInt(PREFERENCE_KEY_SPEED_UNIT, PREFERENCE_VAL_SPEED_UNIT_DEFAULT)!!
         when(speedUnit) {
             PREFERENCE_VAL_SPEED_UNIT_KM_H -> {
@@ -621,6 +627,7 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<TextView>(R.id.main_activity_speed_digits_textview).setText("-")
         findViewById<TextView>(R.id.main_activity_speed_accuracy).setText(R.string.speed_accuracy_unavailable)
+        findViewById<TextView>(R.id.main_activity_data_age).setText(R.string.location_age_unavailable)
 
         findViewById<TextView>(R.id.main_activity_altitude_digits_textview).setText("-")
 

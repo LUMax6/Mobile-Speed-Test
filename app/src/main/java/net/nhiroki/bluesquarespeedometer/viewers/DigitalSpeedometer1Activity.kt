@@ -17,6 +17,7 @@ import androidx.core.view.WindowInsetsCompat
 import net.nhiroki.bluesquarespeedometer.MainActivity
 import net.nhiroki.bluesquarespeedometer.R
 import net.nhiroki.bluesquarespeedometer.speedAccuracyLabel
+import net.nhiroki.bluesquarespeedometer.ageAtReceiptMs
 
 class DigitalSpeedometer1Activity : AppCompatActivity() {
     var _locationManager: LocationManager? = null
@@ -67,6 +68,7 @@ class DigitalSpeedometer1Activity : AppCompatActivity() {
         super.onResume()
         findViewById<TextView>(R.id.digital_meter1_textview).setText("...")
         findViewById<TextView>(R.id.digital_meter1_speed_accuracy).setText(R.string.speed_accuracy_unavailable)
+        findViewById<TextView>(R.id.digital_meter1_data_age).setText(R.string.location_age_unavailable)
         updateLocationProvider()
         updateUnitText()
     }
@@ -114,7 +116,12 @@ class DigitalSpeedometer1Activity : AppCompatActivity() {
 
     // Confidence for each unit is on comment on MainActivity
     private fun updateLocation(location: Location) {
-        net.nhiroki.bluesquarespeedometer.SpeedLog.append(location)
+        val receivedElapsedNanos = android.os.SystemClock.elapsedRealtimeNanos()
+        val ageMs = location.ageAtReceiptMs(receivedElapsedNanos)
+        net.nhiroki.bluesquarespeedometer.SpeedLog.append(location, receivedElapsedNanos)
+        findViewById<TextView>(R.id.digital_meter1_data_age).text = ageMs?.let {
+            getString(R.string.location_age, it)
+        } ?: getString(R.string.location_age_unavailable)
         val speedUnit:Int = PreferenceManager.getDefaultSharedPreferences(this).getInt(MainActivity.PREFERENCE_KEY_SPEED_UNIT, MainActivity.PREFERENCE_VAL_SPEED_UNIT_DEFAULT )!!
 
         when(speedUnit) {

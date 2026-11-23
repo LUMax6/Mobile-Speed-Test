@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="colorPrimary">#3f51b5</color>
-    <color name="colorPrimaryDark">#303f9f</color>
-
-    <color name="colorAccent">#4d68ff</color>
+    <color name="colorPrimary">#535353</color>
+    <color name="colorPrimaryDark">#383838</color>
+    <color name="colorAccent">#656565</color>
+    <color name="app_background">#F5F5F5</color>
+    <color name="app_surface">#FFFFFF</color>
+    <color name="app_text">#252525</color>
+    <color name="app_alert_background">#E3E3E3</color>
+    <color name="chart_grid">#D1D1D1</color>
 </resources>

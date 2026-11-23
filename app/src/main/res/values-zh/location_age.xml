@@ -1,0 +1,4 @@
+<resources>
+    <string name="location_age">样本接收年龄：%1$.1f 毫秒</string>
+    <string name="location_age_unavailable">样本接收年龄：未提供</string>
+</resources>

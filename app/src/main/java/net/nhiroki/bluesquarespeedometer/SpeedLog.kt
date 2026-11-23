@@ -23,7 +23,7 @@ object SpeedLog {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private const val SUFFIX = "_speed_records.csv"
-    private const val HEADER = "time_unix_ms,local_time,latitude_deg,longitude_deg,speed_m_s,speed_accuracy_m_s"
+    private const val HEADER = "time_unix_ms,local_time,latitude_deg,longitude_deg,speed_m_s,speed_accuracy_m_s,data_age_ms,fix_elapsed_realtime_ns,received_elapsed_realtime_ns"
     private var activeSession: Session? = null
     val recording: Boolean get() = activeSession != null
 
@@ -60,12 +60,13 @@ object SpeedLog {
         activeSession = null
     }
 
-    fun append(location: Location) {
+    fun append(location: Location, receivedElapsedNanos: Long) {
         val session = activeSession ?: return
         val localTime = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(location.time))
         val speed = location.speed.takeIf { location.hasSpeed() }?.toString().orEmpty()
         val accuracy = location.speedAccuracyOrNull()?.toString().orEmpty()
-        val row = "${location.time},$localTime,${location.latitude},${location.longitude},$speed,$accuracy\n"
+        val age = location.ageAtReceiptMs(receivedElapsedNanos)?.toString().orEmpty()
+        val row = "${location.time},$localTime,${location.latitude},${location.longitude},$speed,$accuracy,$age,${location.elapsedRealtimeNanos},$receivedElapsedNanos\n"
         worker.execute {
             try {
                 session.file?.appendText(row)

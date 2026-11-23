@@ -38,6 +38,36 @@ android {
     }
 }
 
+
+abstract class PrepareSpeedSignalIcon extends DefaultTask {
+    @InputFile
+    abstract RegularFileProperty getSourceImage()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+
+    @TaskAction
+    void prepareIcon() {
+        def destination = outputDirectory.file("mipmap-nodpi/speed_signal.png").get().asFile
+        destination.parentFile.mkdirs()
+        java.nio.file.Files.copy(sourceImage.get().asFile.toPath(), destination.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
+// Package the original artwork from the project root as an Android resource.
+def speedSignalSource = rootProject.layout.projectDirectory.file("Speed_signal.png")
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def generatedResources = layout.buildDirectory.dir("generated/res/speedSignal/${variant.name}")
+        def prepareIcon = tasks.register("prepare${variant.name.capitalize()}SpeedSignalIcon", PrepareSpeedSignalIcon) {
+            sourceImage.set(speedSignalSource)
+            outputDirectory.set(generatedResources)
+        }
+        variant.sources.res.addGeneratedSourceDirectory(prepareIcon, { it.outputDirectory })
+    }
+}
+
 dependencies {
     implementation 'androidx.core:core-ktx:1.19.1'
     implementation 'androidx.appcompat:appcompat:1.8.0'

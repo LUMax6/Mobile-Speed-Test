@@ -1,0 +1,3 @@
+<resources>
+    <item name="speed_signal_icon" type="mipmap">@mipmap/speed_signal</item>
+</resources>

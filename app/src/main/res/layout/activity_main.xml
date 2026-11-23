@@ -99,6 +99,14 @@
             android:gravity="end"
             android:textColor="?baseTextColor"
             android:text="@string/speed_accuracy_unavailable" />
+        <TextView
+            android:id="@+id/main_activity_data_age"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="end"
+            android:textColor="?baseTextColor"
+            android:textSize="14sp"
+            android:text="@string/location_age_unavailable" />
         <Button
             android:id="@+id/main_activity_record_button"
             android:layout_marginTop="12dp"

@@ -57,6 +57,14 @@
                 android:text="@string/speed_accuracy_unavailable"
                 android:textColor="?baseTextColor"
                 android:textSize="16sp" />
+        <TextView
+            android:id="@+id/digital_meter1_data_age"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:textColor="?baseTextColor"
+            android:textSize="14sp"
+            android:text="@string/location_age_unavailable" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

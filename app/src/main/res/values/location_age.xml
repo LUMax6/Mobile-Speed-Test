@@ -1,0 +1,4 @@
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="location_age">Sample age at receipt: %1$.1f ms</string>
+    <string name="location_age_unavailable">Sample age at receipt: unavailable</string>
+</resources>
