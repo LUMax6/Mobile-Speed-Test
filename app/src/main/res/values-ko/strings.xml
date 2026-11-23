@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Blue Square Speedometer</string>
+    <string name="app_name">Speed</string>
 
     <string name="permission_location_no">위치 액세스 권한 없음</string>
     <string name="permission_location_coarse">대략적인 위치 사용 권한</string>

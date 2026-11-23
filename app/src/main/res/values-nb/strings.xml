@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Blue Square Speedometer</string>
+    <string name="app_name">Speed</string>
 
     <string name="permission_location_no">Ingen posisjonstillatelse gitt</string>
     <string name="permission_location_coarse">Kun omtrentlig posisjonstillatelse gitt</string>

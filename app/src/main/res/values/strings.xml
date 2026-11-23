@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Blue Square Speedometer</string>
+    <string name="app_name">Speed</string>
     <string name="app_source_code_url" translatable="false">https://github.com/nhirokinet/bluesquarespeedometer</string>
 
     <string name="permission_location_no">No Location Permission Granted</string>

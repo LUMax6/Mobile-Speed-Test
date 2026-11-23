@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Синий квадратный спидометр</string>
+    <string name="app_name">Speed</string>
 
     <string name="permission_location_no">Не предоставлено разрешение на местоположение</string>
     <string name="permission_location_coarse">Разрешено только приблизительное местоположение</string>
