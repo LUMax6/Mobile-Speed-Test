@@ -8,4 +8,10 @@
     <color name="app_text">#252525</color>
     <color name="app_alert_background">#E3E3E3</color>
     <color name="chart_grid">#D1D1D1</color>
+    <color name="gps_blue">#1565C0</color>
+    <color name="wheel_orange">#C65300</color>
+    <color name="comparison_muted">#646C76</color>
+    <color name="comparison_primary">#1E4F88</color>
+    <color name="comparison_on_primary">#FFFFFF</color>
+    <color name="comparison_control">#E9EDF2</color>
 </resources>

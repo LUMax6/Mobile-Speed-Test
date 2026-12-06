@@ -1,0 +1,16 @@
+<resources>
+    <color name="colorPrimary">#90CAF9</color>
+    <color name="colorPrimaryDark">#10141A</color>
+    <color name="colorAccent">#90CAF9</color>
+    <color name="app_background">#10141A</color>
+    <color name="app_surface">#1C222B</color>
+    <color name="app_text">#E8EDF4</color>
+    <color name="app_alert_background">#333B48</color>
+    <color name="chart_grid">#424C59</color>
+    <color name="gps_blue">#90CAF9</color>
+    <color name="wheel_orange">#FFB86B</color>
+    <color name="comparison_muted">#B1BAC6</color>
+    <color name="comparison_primary">#9CC9FF</color>
+    <color name="comparison_on_primary">#09233F</color>
+    <color name="comparison_control">#303A48</color>
+</resources>

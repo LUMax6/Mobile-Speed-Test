@@ -102,6 +102,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         this.enableEdgeToEdge()
         setContentView(R.layout.activity_main)
+        organizeSpeedScreen()
+        findViewById<TextView>(R.id.main_activity_speed_digits_textview).setTextColor(ComparisonUi.color(this,R.color.gps_blue))
         ViewCompat.setOnApplyWindowInsetsListener(
             findViewById<View?>(R.id.main),
             OnApplyWindowInsetsListener { v: View?, insets: WindowInsetsCompat? ->
@@ -169,6 +171,30 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<TextView>(R.id.main_activity_version_info_footer).setText(getString(R.string.app_name) + " " + BuildConfig.VERSION_NAME)
+    }
+
+    private fun organizeSpeedScreen() {
+        val scroll=findViewById<android.widget.ScrollView>(R.id.main)
+        val original=scroll.getChildAt(0) as android.widget.LinearLayout
+        val items=(0 until original.childCount).map { original.getChildAt(it) }
+        val detailsIndex=items.indexOf(findViewById(R.id.main_activity_current_coordinate_textview))-1
+        val settingsIndex=items.indexOfFirst { it is TextView && it.text.toString()==getString(R.string.speed_settings) }
+        original.removeAllViews()
+        val screen=ExperimentUi.screen(this,"GNSS 测速","实时速度 · 独立 CSV 记录")
+        screen.root.id=R.id.main
+        items.take(2).forEach { screen.content.addView(it) }
+        val live=ExperimentUi.card(screen.content)
+        items.subList(3,detailsIndex).forEach { view ->
+            if(view.id==R.id.main_activity_record_button) {
+                (view as Button).setTextColor(android.graphics.Color.WHITE)
+                view.backgroundTintList=android.content.res.ColorStateList.valueOf(ExperimentUi.ink)
+                screen.actions.addView(view)
+            } else live.addView(view)
+        }
+        val details=ExperimentUi.expandable(screen.content,"定位详情")
+        items.subList(detailsIndex+1,settingsIndex).forEach { details.addView(it) }
+        val settings=ExperimentUi.expandable(screen.content,"测速设置")
+        items.subList(settingsIndex+1,items.lastIndex).forEach { settings.addView(it) }
     }
 
     private fun refreshRecordButton(locationAvailable: Boolean =
