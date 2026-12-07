@@ -40,10 +40,24 @@ gyro_x_deg_s 单独保存纵轴角速度 p。|cos(θ)| < 0.1 时欧拉侧倾导�
 
 实时曲线仅在开始实验后生成，采用实验事件时间作为横轴，在采集服务中以约 5 Hz 保存最近 60 秒的展示快照，与全频率原始记录分离。未校零和无效倾角处断线，超过 0.6 秒的显示缺口不连线。切换页面或旋转后从服务恢复本次曲线；停止后当前页面保留曲线且不再追加，新实验清空旧曲线。展示快照不代替导出原始数据。
 
+## 北京时间与外部 IMU 对比
+
+新实验（schema_version=2）的所有 raw_*.csv、quaternion_*.csv、derived.csv 和 events.csv 在原有列后追加：
+
+- event_unix_ms：事件时刻对应的 Unix 毫秒整数。
+- beijing_date：北京时间日期，格式 yyyy-MM-dd。
+- beijing_time：北京时间时分秒毫秒，格式 HH:mm:ss.SSS，例如 11:34:20.256。
+
+固定使用 Asia/Shanghai 时区，不随手机显示时区改变。日期单独保存，以区分跨午夜的样本。原始 timestamp_ns、received_ns 保持整数、含义不变。raw 和 quaternion 使用各传感器自己的事件时间，derived 使用陀螺仪事件时间，events 使用标记生成时的单调时间。events 原有 wall_unix_ms 仍为当时直接读取的手机墙钟，新增 event_unix_ms 则遵循整次实验统一映射。
+
+换算公式：event_unix_ms = wall_unix_ms + floor((timestamp_ns − monotonic_mid_ns) / 1000000)。起始墙钟与单调时钟映射取自 metadata；实验过程中保持起始锚点不变，避免系统校时让记录跳变。毫秒显示存在量化，锚点采样半宽不能代表手机的 UTC 时间准确度，长实验还可能存在时钟漂移。显示到毫秒不代表跨设备已同步到毫秒精度。对比前让两台设备使用共同时间基准，并用共同事件检查偏差与漂移。数据交付年龄不等于物理测量响应延迟。
+
+重新安装后开始的新实验才包含新增列，已有实验文件不改写。
+
 ## ZIP 文件
 
 - metadata.json 保存设备、系统、版本、传感器可用性和参数、坐标、单位、请求频率、墙钟与单调时钟映射、标定历史、滤波及时间对齐定义、结束状态和采样统计。
-- raw_1.csv 为加速度计、raw_4.csv 为陀螺仪、raw_11.csv 为旋转矢量、raw_15.csv 为游戏旋转矢量、raw_9.csv 为系统重力、raw_10.csv 为系统线性加速度。缺失的传感器保留表头并在 metadata 标记不可用。列为 timestamp_ns、received_ns、accuracy、v0–v4，多余通道留空。加速度和陀螺仪的前三列分别对应设备 xyz，陀螺仪原始单位 rad/s。旋转矢量依 Android 格式保存，额外分量保留。
+- raw_1.csv 为加速度计、raw_4.csv 为陀螺仪、raw_11.csv 为旋转矢量、raw_15.csv 为游戏旋转矢量、raw_9.csv 为系统重力、raw_10.csv 为系统线性加速度。缺失的传感器保留表头并在 metadata 标记不可用。原有列为 timestamp_ns、received_ns、accuracy、v0–v4，多余通道留空；后面追加上述三个北京时间相关字段。加速度和陀螺仪的前三列分别对应设备 xyz，陀螺仪原始单位 rad/s。旋转矢量依 Android 格式保存，额外分量保留。
 - quaternion_11.csv 和 quaternion_15.csv 保存各自来源的事件时间及 qx、qy、qz、qw。
 - derived.csv 保存事件时间、所用姿态和加速度时间、侧倾及导数、车辆 xyz 线性加速度、纵轴角速度、标定时间、来源、整体有效性及异常原因。无效数值留空，valid 仅表示全部所列检查通过，不表示姿态是真值。
 - events.csv 保存用户标记及校零事件的单调时间、墙钟时间和标签。

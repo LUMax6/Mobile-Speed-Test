@@ -26,6 +26,7 @@ class ImuService : Service(), SensorEventListener {
     private var wake: PowerManager.WakeLock? = null
     private var files: ExperimentFiles? = null
     private var startNs = 0L
+    private lateinit var wallClock: ImuWallClock
     private var hz = 100
     private var total = 0L
     private var lastUi = 0L
@@ -90,6 +91,7 @@ class ImuService : Service(), SensorEventListener {
                 val before=SystemClock.elapsedRealtimeNanos()
                 val wall=System.currentTimeMillis()
                 val after=SystemClock.elapsedRealtimeNanos()
+                wallClock=ImuWallClock(before+(after-before)/2,wall)
                 val directory=File(filesDir,"imu/experiment_${wall}_${java.util.UUID.randomUUID()}")
                 check(directory.mkdirs()) { "无法创建实验目录" }
                 latestDirectory=directory
@@ -105,12 +107,17 @@ class ImuService : Service(), SensorEventListener {
                         .put("min_delay_us",sensor?.minDelay).put("power_mA",sensor?.power)
                         .put("is_wake_up",sensor?.isWakeUpSensor))
                 }
-                val metadata=JSONObject().put("schema_version",1).put("experiment_name",name.ifBlank { java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss",java.util.Locale.ROOT).format(java.util.Date(wall))+"_imu" }).put("notes",note)
+                val metadata=JSONObject().put("schema_version",2).put("experiment_name",name.ifBlank { java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss",java.util.Locale.ROOT).format(java.util.Date(wall))+"_imu" }).put("notes",note)
                     .put("device",Build.MANUFACTURER+" "+Build.MODEL).put("android",Build.VERSION.RELEASE)
                     .put("sdk",Build.VERSION.SDK_INT).put("app_version",BuildConfig.VERSION_NAME)
                     .put("requested_hz",hz).put("sensors",sensors).put("state","recording")
                     .put("wall_unix_ms",wall).put("monotonic_mid_ns",before+(after-before)/2)
                     .put("mapping_uncertainty_ns",(after-before)/2).put("start_ns",startNs)
+                    .put("event_wall_timezone","Asia/Shanghai")
+                    .put("event_wall_format","yyyy-MM-dd HH:mm:ss.SSS")
+                    .put("event_wall_mapping","event_unix_ms = wall_unix_ms + floor((timestamp_ns - monotonic_mid_ns)/1000000); fixed start anchor; event time, not callback arrival time")
+                    .put("wall_clock_resolution_ms",1)
+                    .put("wall_clock_limitations","phone wall clock accuracy and drift unknown; start anchor held fixed despite later wall clock corrections; mapping sampling uncertainty excludes clock error and millisecond quantization; not independent-device synchronization")
                     .put("forward_device_axis",JSONArray(forward.toList()))
                     .put("coordinates","right handed vehicle x forward y left z up; positive roll left side up, right lean")
                     .put("phone_axes","Android natural device axes; display rotation ignored")
@@ -127,16 +134,16 @@ class ImuService : Service(), SensorEventListener {
                     handler.post { statusText="记录失败，已保留写入数据：$error"; finish("write_error") }
                 }
                 for(type in types) {
-                    files!!.row("raw_$type","timestamp_ns,received_ns,accuracy,v0,v1,v2,v3,v4\n")
+                    files!!.row("raw_$type","timestamp_ns,received_ns,accuracy,v0,v1,v2,v3,v4,${ImuWallClock.HEADER}\n")
                     manager.getDefaultSensor(type)?.let {
                         check(manager.registerListener(this,it,1_000_000/hz,0,handler)) { "传感器注册失败：$type" }
                     }
                 }
                 for(type in listOf(Sensor.TYPE_ROTATION_VECTOR,Sensor.TYPE_GAME_ROTATION_VECTOR)) {
-                    files!!.row("quaternion_$type","timestamp_ns,qx,qy,qz,qw,source\n")
+                    files!!.row("quaternion_$type","timestamp_ns,qx,qy,qz,qw,source,${ImuWallClock.HEADER}\n")
                 }
-                files!!.row("derived","timestamp_ns,rotation_timestamp_ns,accel_timestamp_ns,roll_deg,roll_rate_deg_s,roll_accel_deg_s2,linear_x_m_s2,linear_y_m_s2,linear_z_m_s2,gyro_x_deg_s,calibration_ns,source,valid,flags\n")
-                files!!.row("events","timestamp_ns,wall_unix_ms,label\n")
+                files!!.row("derived","timestamp_ns,rotation_timestamp_ns,accel_timestamp_ns,roll_deg,roll_rate_deg_s,roll_accel_deg_s2,linear_x_m_s2,linear_y_m_s2,linear_z_m_s2,gyro_x_deg_s,calibration_ns,source,valid,flags,${ImuWallClock.HEADER}\n")
+                files!!.row("events","timestamp_ns,wall_unix_ms,label,${ImuWallClock.HEADER}\n")
                 wake=(getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Speed:IMU")
                 wake!!.acquire()
                 statusText="采集中，请竖直静止校零"
@@ -146,7 +153,8 @@ class ImuService : Service(), SensorEventListener {
     }
     fun mark(label: String) { handler.post {
         val escaped=label.replace("\"","\"\"").replace("\n"," ")
-        files?.row("events","${SystemClock.elapsedRealtimeNanos()},${System.currentTimeMillis()},\"$escaped\"\n")
+        val t=SystemClock.elapsedRealtimeNanos()
+        if(files!=null) files?.row("events","$t,${System.currentTimeMillis()},\"$escaped\",${wallClock.columns(t)}\n")
     } }
     private var zeroPending = false
     fun zero() { handler.post {
@@ -213,13 +221,13 @@ class ImuService : Service(), SensorEventListener {
                 for(i in 0..3) q[i] = -q[i]
             }
             quaternionPrevious[type]=q
-            files?.row("quaternion_$type","${event.timestamp},${q[1]},${q[2]},${q[3]},${q[0]},$type\n")
+            files?.row("quaternion_$type","${event.timestamp},${q[1]},${q[2]},${q[3]},${q[0]},$type,${wallClock.columns(event.timestamp)}\n")
         }
         val timing=stats.getOrPut(type) { Timing() }
         timing.add(event.timestamp,1e9/hz,now)
         total++
         val values=(0..4).joinToString(",") { event.values.getOrNull(it)?.toString().orEmpty() }
-        files?.row("raw_$type","${event.timestamp},$now,${event.accuracy},$values\n")
+        files?.row("raw_$type","${event.timestamp},$now,${event.accuracy},$values,${wallClock.columns(event.timestamp)}\n")
         val v=DoubleArray(3) { event.values.getOrElse(it) { 0f }.toDouble() }
         when(type) {
             Sensor.TYPE_ACCELEROMETER -> accelerations.add(event.timestamp,v,event.accuracy)
@@ -302,7 +310,7 @@ class ImuService : Service(), SensorEventListener {
             imuDisplay=ImuDisplay(angle,rate*degrees,alpha*degrees,linear[0],linear[1],linear[2],
                 rotationLabel+"\n"+describeFlags(flags),plot.toList())
         }
-        files?.row("derived","$t,${attitude?.timestampNs ?: ""},${acceleration?.timestampNs ?: ""},$nums,${calibration?.optLong("timestamp_ns") ?: 0},$derivedSource,${flags.isEmpty()},$flags\n")
+        files?.row("derived","$t,${attitude?.timestampNs ?: ""},${acceleration?.timestampNs ?: ""},$nums,${calibration?.optLong("timestamp_ns") ?: 0},$derivedSource,${flags.isEmpty()},$flags,${wallClock.columns(t)}\n")
         fun display(v: Double)=if(v.isFinite()) "%.2f".format(v) else "—"
         derivedText="倾角 ${display(angle)} °\n倾角速度 ${display(rate*degrees)} °/s\n倾角加速度 ${display(alpha*degrees)} °/s²\n线性加速度 x ${display(linear[0])} · y ${display(linear[1])} · z ${display(linear[2])} m/s²\n$rotationLabel\n${describeFlags(flags)}"
     }
