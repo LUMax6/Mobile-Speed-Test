@@ -39,6 +39,9 @@ class ImuPanel(private val host: HomeActivity, savedInstanceState: Bundle?) {
     private lateinit var rollValue: TextView
     private lateinit var rateValue: TextView
     private lateinit var alphaValue: TextView
+    private lateinit var headingValue: TextView
+    private lateinit var headingRateValue: TextView
+    private lateinit var headingNote: TextView
     private lateinit var accelerationValue: TextView
     private lateinit var quality: TextView
     private lateinit var sessionState: TextView
@@ -87,6 +90,11 @@ class ImuPanel(private val host: HomeActivity, savedInstanceState: Bundle?) {
             rollValue.text=number(data?.rollDeg)+" °"
             rateValue.text=number(data?.rateDegS)+" °/s"
             alphaValue.text=number(data?.alphaDegS2)+" °/s²"
+            headingValue.text=number(data?.headingDeg)+" °"
+            headingRateValue.text=number(data?.headingRateDegS)+" °/s"
+            headingNote.text=if(data?.headingReference=="magnetic_north")
+                "类型 11 · 磁北 0°，东 90°；右转为正，受磁场干扰"
+                else "类型 15 · 校零后首个有效姿态为 0°；右转为正，航向可能漂移"
             accelerationValue.text="X  ${number(data?.x)}\nY  ${number(data?.y)}\nZ  ${number(data?.z)}"
             quality.text=data?.description ?: "开始实验并校零后显示有效派生值"
             if(data!=null) chart.data(data.plot)
@@ -122,6 +130,13 @@ class ImuPanel(private val host: HomeActivity, savedInstanceState: Bundle?) {
         rateValue=label("— °/s",24f)
         label("倾角加速度",13f)
         alphaValue=label("— °/s²",24f)
+        destination=ExperimentUi.card(content)
+        label("车辆航向",16f)
+        label("航向角 · 0–360°",13f)
+        headingValue=label("— °",30f)
+        label("航向角速度 · 右转为正",13f)
+        headingRateValue=label("— °/s",24f)
+        headingNote=label("类型 15 · 校零后首个有效姿态为 0°；航向可能漂移",12f)
         destination=ExperimentUi.card(content)
         label("车辆三轴线性加速度 · m/s²",16f)
         accelerationValue=label("X  —\nY  —\nZ  —",22f)
@@ -221,8 +236,12 @@ class ImuPanel(private val host: HomeActivity, savedInstanceState: Bundle?) {
         busy=true
         Thread {
             try {
-                val folder=File(cacheDir,"exports").apply { mkdirs() }
-                val target=File(folder,directory.name+".zip")
+                val metadata=try { org.json.JSONObject(File(directory,"metadata.json").readText()) }
+                    catch(_:Exception) { null }
+                // Separate cache folders prevent different experiments with the same date from overwriting each other.
+                val folder=File(File(cacheDir,"exports"),directory.name).apply { mkdirs() }
+                val target=File(folder,ExperimentExportNames.fileName("imu",
+                    metadata?.optLong("wall_unix_ms") ?: 0L,directory.name,directory.lastModified()))
                 ImuArchive.pack(directory,target)
                 runOnUiThread {
                     zip=target; busy=false

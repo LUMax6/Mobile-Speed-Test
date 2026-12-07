@@ -101,7 +101,9 @@ object ComparisonRepository {
             .put("gps_delivery_mean_ms",if(delays.isEmpty()) JSONObject.NULL else delays.map { it*1e-6 }.average())
             .put("uncertainty","response delay not estimated")
         writeJson(File(experiment.directory,"analysis.json"),analysis)
-        val target=File(File(context.cacheDir,"exports").apply { mkdirs() },experiment.directory.name+".zip")
+        val folder=File(File(context.cacheDir,"exports"),experiment.directory.name).apply { mkdirs() }
+        val target=File(folder,ExperimentExportNames.fileName("speed",
+            experiment.metadata.optLong("start_unix_ms"),experiment.directory.name,experiment.directory.lastModified()))
         ImuArchive.pack(experiment.directory,target)
         return target
     }

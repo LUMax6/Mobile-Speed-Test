@@ -83,6 +83,38 @@ class ImuMathTest {
         history.add(220_000_000,identity)
         assertNull(history.past(140_000_000))
     }
+    private fun yaw(a: Double)=doubleArrayOf(cos(a),-sin(a),0.0,sin(a),cos(a),0.0,0.0,0.0,1.0)
+    @Test fun vehicleHeadingCardinalsAndMountingAreConsistent() {
+        for((rotation,expected) in listOf(0.0 to 90.0,PI/2 to 0.0,PI to 270.0,-PI/2 to 180.0)) {
+            val mount=ImuMath.mount(doubleArrayOf(0.0,0.0,9.80665),doubleArrayOf(0.0,1.0,0.0))
+            val device=ImuMath.multiply(yaw(rotation),ImuMath.transpose(mount))
+            val vehicle=ImuMath.multiply(device,mount)
+            assertEquals(expected,ImuMath.wrapHeading(ImuMath.heading(vehicle))*180/PI,1e-8)
+        }
+    }
+    @Test fun headingRateMatchesProjectedForwardMotionDuringTilt() {
+        val theta=0.4
+        val ry=doubleArrayOf(cos(theta),0.0,sin(theta),0.0,1.0,0.0,-sin(theta),0.0,cos(theta))
+        val attitude=ImuMath.multiply(yaw(0.7),ImuMath.multiply(ry,roll(0.3)))
+        val w=doubleArrayOf(0.2,0.3,0.4)
+        val dt=1e-7
+        // First-order body angular increment R(t+dt)=R(t)*(I+[omega]x*dt).
+        val delta=doubleArrayOf(1.0,-w[2]*dt,w[1]*dt,w[2]*dt,1.0,-w[0]*dt,-w[1]*dt,w[0]*dt,1.0)
+        val next=ImuMath.multiply(attitude,delta)
+        val h=ImuMath.heading(attitude)
+        val numerical=(ImuMath.unwrap(h,ImuMath.heading(next))-h)/dt
+        assertEquals(numerical,ImuMath.headingRate(attitude,w),1e-6)
+        assertTrue(abs(ImuMath.headingRate(attitude,w)+w[2])>0.01)
+        assertEquals(0.5,ImuMath.headingRate(identity,doubleArrayOf(0.0,0.0,-0.5)),1e-10)
+    }
+    @Test fun headingCrossingAndVerticalForwardAreHandled() {
+        val h359=359*PI/180
+        assertEquals(361.0,ImuMath.unwrap(h359,1*PI/180)*180/PI,1e-8)
+        assertEquals(2.0,ImuMath.wrapHeading(1*PI/180-h359)*180/PI,1e-8)
+        val vertical=doubleArrayOf(0.0,0.0,1.0,0.0,1.0,0.0,-1.0,0.0,0.0)
+        assertTrue(ImuMath.heading(vertical).isNaN())
+        assertTrue(ImuMath.headingRate(vertical,doubleArrayOf(0.0,0.0,1.0)).isNaN())
+    }
     @Test(expected=IllegalArgumentException::class)
     fun forwardCannotBeParallelToUp() {
         ImuMath.mount(doubleArrayOf(0.0,0.0,9.8),doubleArrayOf(0.0,0.0,1.0))

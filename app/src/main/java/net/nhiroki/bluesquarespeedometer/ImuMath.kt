@@ -28,6 +28,19 @@ object ImuMath {
     }
     fun roll(r: DoubleArray)=atan2(r[7],r[8])
     fun pitch(r: DoubleArray)=asin((-r[6]).coerceIn(-1.0,1.0))
+    /** Vehicle forward (first column) projected into world XY; clockwise from world +Y. */
+    fun heading(r: DoubleArray): Double {
+        if(hypot(r[0],r[3])<0.1) return Double.NaN
+        return atan2(r[0],r[3])
+    }
+    fun wrapHeading(radians: Double)=((radians % (2*PI))+2*PI) % (2*PI)
+    /** Clockwise compass derivative, not vehicle body-z angular velocity. */
+    fun headingRate(r: DoubleArray,w: DoubleArray): Double {
+        val theta=pitch(r)
+        if(abs(cos(theta))<0.1) return Double.NaN
+        val phi=roll(r)
+        return -(sin(phi)*w[1]+cos(phi)*w[2])/cos(theta)
+    }
     fun unwrap(previous: Double,angle: Double): Double {
         if (!previous.isFinite()) return angle
         return previous+atan2(sin(angle-previous),cos(angle-previous))

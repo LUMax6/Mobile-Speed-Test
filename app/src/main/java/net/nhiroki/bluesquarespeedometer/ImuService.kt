@@ -44,6 +44,11 @@ class ImuService : Service(), SensorEventListener {
     private var gyroNs = 0L
     private var lastDerivedFlags = "uncalibrated"
     private var lastRoll = Double.NaN
+    private var headingZero = Double.NaN
+    private var headingZeroNs = 0L
+    private var lastHeading = Double.NaN
+    private val headingReference: String
+        get() = if(rotationSource==Sensor.TYPE_GAME_ROTATION_VECTOR) "relative_initial" else "magnetic_north"
     private val derivative = ImuDerivative()
     private val stats = mutableMapOf<Int, Timing>()
     private val samples = java.util.ArrayDeque<Triple<Long, DoubleArray, DoubleArray>>()
@@ -107,7 +112,7 @@ class ImuService : Service(), SensorEventListener {
                         .put("min_delay_us",sensor?.minDelay).put("power_mA",sensor?.power)
                         .put("is_wake_up",sensor?.isWakeUpSensor))
                 }
-                val metadata=JSONObject().put("schema_version",2).put("experiment_name",name.ifBlank { java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss",java.util.Locale.ROOT).format(java.util.Date(wall))+"_imu" }).put("notes",note)
+                val metadata=JSONObject().put("schema_version",3).put("experiment_name",name.ifBlank { java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss",java.util.Locale.ROOT).format(java.util.Date(wall))+"_imu" }).put("notes",note)
                     .put("device",Build.MANUFACTURER+" "+Build.MODEL).put("android",Build.VERSION.RELEASE)
                     .put("sdk",Build.VERSION.SDK_INT).put("app_version",BuildConfig.VERSION_NAME)
                     .put("requested_hz",hz).put("sensors",sensors).put("state","recording")
@@ -124,7 +129,11 @@ class ImuService : Service(), SensorEventListener {
                     .put("rotation_convention","Hamilton xyzw active device to world; type 11 ENU, type 15 arbitrary drifting yaw; R_WV=R_WD*R_DV; ZYX Euler")
                     .put("derived_rotation_type",rotationSource)
                     .put("attitude_selection","prefer type 15; fallback to type 11 only if type 15 absent; fixed for entire experiment; stale selected source remains invalid")
-                    .put("units","roll deg; roll_rate deg/s; roll_accel deg/s^2; acceleration m/s^2; raw gyro rad/s")
+                    .put("units","roll deg; roll_rate deg/s; roll_accel deg/s^2; acceleration m/s^2; raw gyro rad/s; heading deg; heading_rate deg/s")
+                    .put("heading_reference",headingReference)
+                    .put("heading_convention","vehicle forward projected onto world horizontal plane; clockwise/right turn positive; heading in [0,360); type15 zero at first valid attitude after each calibration, can drift; type11 magnetic north=0 east=90, not true north; near-vertical forward invalid")
+                    .put("heading_rate_method","bias corrected vehicle gyro via ZYX kinematics: -(sin(roll)*q + cos(roll)*r)/cos(pitch); not body z gyro; no finite difference")
+                    .put("heading_continuity","continuous heading resets after missing attitude, abnormal gyro interval or calibration; reference stays fixed until next successful calibration")
                     .put("alignment","gyro driven derived; bounded event-time histories; latest past rotation and accelerometer <=50ms; zero-order hold; no interpolation or timestamp shifts")
                     .put("calibration_method","stationary accelerometer and gyro only; system attitude freshness checked separately for derived values")
                     .put("derivative_filter","causal trailing linear least squares 200ms; minimum 100ms; effective delay approximately half populated window, frequency dependent")
@@ -142,7 +151,7 @@ class ImuService : Service(), SensorEventListener {
                 for(type in listOf(Sensor.TYPE_ROTATION_VECTOR,Sensor.TYPE_GAME_ROTATION_VECTOR)) {
                     files!!.row("quaternion_$type","timestamp_ns,qx,qy,qz,qw,source,${ImuWallClock.HEADER}\n")
                 }
-                files!!.row("derived","timestamp_ns,rotation_timestamp_ns,accel_timestamp_ns,roll_deg,roll_rate_deg_s,roll_accel_deg_s2,linear_x_m_s2,linear_y_m_s2,linear_z_m_s2,gyro_x_deg_s,calibration_ns,source,valid,flags,${ImuWallClock.HEADER}\n")
+                files!!.row("derived","timestamp_ns,rotation_timestamp_ns,accel_timestamp_ns,roll_deg,roll_rate_deg_s,roll_accel_deg_s2,linear_x_m_s2,linear_y_m_s2,linear_z_m_s2,gyro_x_deg_s,calibration_ns,source,valid,flags,${ImuWallClock.HEADER},heading_deg,heading_continuous_deg,heading_rate_deg_s,heading_reference,heading_reference_ns,heading_valid\n")
                 files!!.row("events","timestamp_ns,wall_unix_ms,label,${ImuWallClock.HEADER}\n")
                 wake=(getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Speed:IMU")
                 wake!!.acquire()
@@ -203,6 +212,7 @@ class ImuService : Service(), SensorEventListener {
             files?.metadata?.put("calibration_history",history)
             files?.saveMetadata()
             derivative.clear(); lastRoll=Double.NaN
+            headingZero=Double.NaN; headingZeroNs=0L; lastHeading=Double.NaN
             mark("zero_calibration")
             statusText="校零成功，安装方向与陀螺仪零偏已保存"
             lastUi=SystemClock.elapsedRealtimeNanos()+2_000_000_000L
@@ -270,6 +280,9 @@ class ImuService : Service(), SensorEventListener {
         val acceleration=accelerations.past(t)
         val r=attitude?.values
         val fresh=r!=null
+        var heading=Double.NaN
+        var headingRate=Double.NaN
+        var continuousHeading=Double.NaN
         var phi=Double.NaN
         var rate=Double.NaN
         var alpha=Double.NaN
@@ -277,7 +290,7 @@ class ImuService : Service(), SensorEventListener {
         var linear=DoubleArray(3) { Double.NaN }
         val gap=lastDerivedNs!=0L && (t<=lastDerivedNs || t-lastDerivedNs>2.5e9/hz)
         lastDerivedNs=t
-        if(gap) derivative.clear()
+        if(gap) { derivative.clear(); lastHeading=Double.NaN }
         var flags=if(m==null) "uncalibrated" else if(!fresh) "stale_attitude" else ""
         if(m!=null && r!=null) {
             val worldVehicle=ImuMath.multiply(r,m)
@@ -285,6 +298,23 @@ class ImuService : Service(), SensorEventListener {
             lastRoll=phi
             val bodyW=ImuMath.apply(ImuMath.transpose(m),DoubleArray(3) { w[it]-bias[it] })
             longitudinal=bodyW[0]
+            val worldHeading=ImuMath.heading(worldVehicle)
+            if(worldHeading.isFinite()) {
+                if(!headingZero.isFinite()) {
+                    headingZero=if(headingReference=="relative_initial") worldHeading else 0.0
+                    headingZeroNs=if(headingReference=="relative_initial") attitude.timestampNs else 0L
+                    val reference=JSONObject().put("calibration_ns",calibration?.optLong("timestamp_ns") ?: 0)
+                        .put("reference",headingReference).put("reference_event_ns",headingZeroNs)
+                        .put("zero_world_heading_rad",headingZero).put("first_derived_ns",t)
+                    val history=files?.metadata?.optJSONArray("heading_reference_history") ?: JSONArray()
+                    history.put(reference); files?.metadata?.put("heading_reference_history",history)
+                    files?.saveMetadata()
+                }
+                heading=ImuMath.wrapHeading(worldHeading-headingZero)
+                continuousHeading=ImuMath.unwrap(lastHeading,heading)
+                lastHeading=continuousHeading
+                headingRate=ImuMath.headingRate(worldVehicle,bodyW)
+            } else { lastHeading=Double.NaN; flags+="|heading_singularity" }
             rate=ImuMath.rollRate(worldVehicle,bodyW)
             alpha=derivative.add(t,rate)
             if(gap) flags+="|abnormal_gyro_interval"
@@ -296,7 +326,7 @@ class ImuService : Service(), SensorEventListener {
                 if(sqrt(ImuMath.dot(linear,linear))>2) flags+="|dynamic_interference"
             } else flags+="|stale_accel"
             if(attitude.accuracy==SensorManager.SENSOR_STATUS_UNRELIABLE) flags+="|system_unreliable"
-        } else { derivative.clear(); lastRoll=Double.NaN }
+        } else { derivative.clear(); lastRoll=Double.NaN; lastHeading=Double.NaN }
         val degrees=180/PI
         angle=phi*degrees
         fun number(v: Double)=if(v.isFinite()) v.toString() else ""
@@ -308,9 +338,9 @@ class ImuService : Service(), SensorEventListener {
             plot.add(ImuPlotPoint((t-startNs)*1e-9,angle))
             while(plot.isNotEmpty() && (t-startNs)*1e-9-plot.first.seconds>60) plot.removeFirst()
             imuDisplay=ImuDisplay(angle,rate*degrees,alpha*degrees,linear[0],linear[1],linear[2],
-                rotationLabel+"\n"+describeFlags(flags),plot.toList())
+                rotationLabel+"\n"+describeFlags(flags),plot.toList(),heading*degrees,headingRate*degrees,headingReference)
         }
-        files?.row("derived","$t,${attitude?.timestampNs ?: ""},${acceleration?.timestampNs ?: ""},$nums,${calibration?.optLong("timestamp_ns") ?: 0},$derivedSource,${flags.isEmpty()},$flags,${wallClock.columns(t)}\n")
+        files?.row("derived","$t,${attitude?.timestampNs ?: ""},${acceleration?.timestampNs ?: ""},$nums,${calibration?.optLong("timestamp_ns") ?: 0},$derivedSource,${flags.isEmpty()},$flags,${wallClock.columns(t)},${number(heading*degrees)},${number(continuousHeading*degrees)},${number(headingRate*degrees)},$headingReference,$headingZeroNs,${heading.isFinite() && headingRate.isFinite() && attitude?.accuracy!=SensorManager.SENSOR_STATUS_UNRELIABLE && !gap}\n")
         fun display(v: Double)=if(v.isFinite()) "%.2f".format(v) else "—"
         derivedText="倾角 ${display(angle)} °\n倾角速度 ${display(rate*degrees)} °/s\n倾角加速度 ${display(alpha*degrees)} °/s²\n线性加速度 x ${display(linear[0])} · y ${display(linear[1])} · z ${display(linear[2])} m/s²\n$rotationLabel\n${describeFlags(flags)}"
     }
@@ -321,6 +351,7 @@ class ImuService : Service(), SensorEventListener {
             "stale_accel" -> "无可配对的加速度（50 ms 内）"
             "derivative_warmup_or_gap" -> "角加速度窗口预热或缺样"
             "abnormal_gyro_interval" -> "陀螺仪间隔异常"
+            "heading_singularity" -> "车头近竖直，水平航向无效"
             "euler_singularity" -> "姿态接近欧拉奇异区"
             "dynamic_interference" -> "动态干扰提示"
             "system_unreliable" -> "系统报告姿态不可靠"
