@@ -47,6 +47,42 @@ class ImuMathTest {
         assertTrue(filter.add(t+500_000_000,4.0).isNaN())
         assertTrue(filter.add(t+500_000_000,4.0).isNaN())
     }
+    @Test fun asynchronousFutureCallbackDoesNotHideValidPastAttitude() {
+        val attitudes=ImuHistory()
+        // Both channels run at 100 Hz; the attitude callback is 2 ms ahead.
+        repeat(200) { i ->
+            val gyroTime=1_000_000_000L+i*10_000_000L
+            attitudes.add(gyroTime+2_000_000,roll(i*0.001),3)
+            val paired=attitudes.past(gyroTime)
+            if(i==0) assertNull(paired) else {
+                assertNotNull(paired)
+                assertEquals(gyroTime-8_000_000,paired!!.timestampNs)
+                assertEquals((i-1)*0.001,ImuMath.roll(paired.values),1e-9)
+                assertEquals(3,paired.accuracy)
+            }
+        }
+    }
+    @Test fun highRateDoesNotMakeDelayedAttitudeFresh() {
+        val history=ImuHistory()
+        repeat(200) { i ->
+            val gyroTime=2_000_000_000L+i*10_000_000L
+            history.add(gyroTime-200_000_000,identity)
+            assertNull(history.past(gyroTime))
+        }
+    }
+    @Test fun gapsDuplicatesAndBackwardEventsDoNotFabricateFreshSamples() {
+        val history=ImuHistory(3)
+        history.add(100_000_000,identity,3)
+        history.add(100_000_000,roll(0.5),0)
+        history.add(90_000_000,roll(1.0),0)
+        assertEquals(0.0,ImuMath.roll(history.past(110_000_000)!!.values),1e-9)
+        assertNull(history.past(151_000_000))
+        history.add(200_000_000,identity)
+        assertEquals(100_000_000L,history.past(140_000_000)!!.timestampNs)
+        history.add(210_000_000,identity)
+        history.add(220_000_000,identity)
+        assertNull(history.past(140_000_000))
+    }
     @Test(expected=IllegalArgumentException::class)
     fun forwardCannotBeParallelToUp() {
         ImuMath.mount(doubleArrayOf(0.0,0.0,9.8),doubleArrayOf(0.0,0.0,1.0))

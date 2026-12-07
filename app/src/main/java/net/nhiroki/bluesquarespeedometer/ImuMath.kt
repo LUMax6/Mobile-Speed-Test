@@ -40,6 +40,31 @@ object ImuMath {
     }
 }
 
+/**
+ * Short event-time history. Callbacks from different sensors may interleave.
+ * Never substitute reception time or use a future observation at the target time.
+ */
+class ImuHistory(private val capacity: Int = 512) {
+    class Sample(val timestampNs: Long, val values: DoubleArray, val accuracy: Int)
+    private val entries = java.util.ArrayDeque<Sample>()
+    fun add(timestampNs: Long, values: DoubleArray, accuracy: Int = 0) {
+        // Raw logging happens separately, including rejected duplicate/out-of-order events.
+        if (entries.isNotEmpty() && timestampNs <= entries.last.timestampNs) return
+        entries.add(Sample(timestampNs, values.copyOf(), accuracy))
+        while (entries.size > capacity) entries.removeFirst()
+    }
+    fun past(targetNs: Long, maxAgeNs: Long = 50_000_000): Sample? {
+        val iterator = entries.descendingIterator()
+        while (iterator.hasNext()) {
+            val sample = iterator.next()
+            if (sample.timestampNs <= targetNs) {
+                return sample.takeIf { targetNs - it.timestampNs <= maxAgeNs }
+            }
+        }
+        return null
+    }
+}
+
 /** Trailing least-squares slope, timestamped at the window end. No future samples. */
 class ImuDerivative(private val windowNs: Long=200_000_000) {
     private val points=java.util.ArrayDeque<Pair<Long,Double>>()

@@ -32,11 +32,16 @@ class ImuService : Service(), SensorEventListener {
     private var calibration: JSONObject? = null
     private var mount: DoubleArray? = null
     private var bias = DoubleArray(3)
-    private var rotation: DoubleArray? = null
+    private val rotations = ImuHistory()
+    private var rotationSource = Sensor.TYPE_GAME_ROTATION_VECTOR
+    private val rotationLabel: String
+        get() = if(rotationSource==Sensor.TYPE_GAME_ROTATION_VECTOR) "类型 15 游戏姿态（航向可能漂移）" else "类型 11 系统姿态（设备缺少类型 15）"
+    private val derivedSource: String
+        get() = if(rotationSource==Sensor.TYPE_GAME_ROTATION_VECTOR) "game_rotation_vector_accel_gyro" else "rotation_vector_accel_gyro"
+    private val accelerations = ImuHistory()
     private var rotationNs = 0L
-    private var rotationAccuracy = 0
-    private var accel: DoubleArray? = null
-    private var accelNs = 0L
+    private var gyroNs = 0L
+    private var lastDerivedFlags = "uncalibrated"
     private var lastRoll = Double.NaN
     private val derivative = ImuDerivative()
     private val stats = mutableMapOf<Int, Timing>()
@@ -84,6 +89,9 @@ class ImuService : Service(), SensorEventListener {
                 val directory=File(filesDir,"imu/experiment_${wall}_${java.util.UUID.randomUUID()}")
                 check(directory.mkdirs()) { "无法创建实验目录" }
                 latestDirectory=directory
+                // Select once per experiment; never mix two fusion frames mid-stream.
+                rotationSource=if(manager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)!=null)
+                    Sensor.TYPE_GAME_ROTATION_VECTOR else Sensor.TYPE_ROTATION_VECTOR
                 val sensors=JSONArray()
                 for(type in types) {
                     val sensor=manager.getDefaultSensor(type)
@@ -102,12 +110,15 @@ class ImuService : Service(), SensorEventListener {
                     .put("forward_device_axis",JSONArray(forward.toList()))
                     .put("coordinates","right handed vehicle x forward y left z up; positive roll left side up, right lean")
                     .put("phone_axes","Android natural device axes; display rotation ignored")
-                    .put("rotation_convention","Hamilton xyzw active device to ENU world; R_WV=R_WD*R_DV; ZYX Euler")
+                    .put("rotation_convention","Hamilton xyzw active device to world; type 11 ENU, type 15 arbitrary drifting yaw; R_WV=R_WD*R_DV; ZYX Euler")
+                    .put("derived_rotation_type",rotationSource)
+                    .put("attitude_selection","prefer type 15; fallback to type 11 only if type 15 absent; fixed for entire experiment; stale selected source remains invalid")
                     .put("units","roll deg; roll_rate deg/s; roll_accel deg/s^2; acceleration m/s^2; raw gyro rad/s")
-                    .put("alignment","gyro driven derived; latest past rotation and accelerometer <=50ms; no interpolation")
+                    .put("alignment","gyro driven derived; bounded event-time histories; latest past rotation and accelerometer <=50ms; zero-order hold; no interpolation or timestamp shifts")
+                    .put("calibration_method","stationary accelerometer and gyro only; system attitude freshness checked separately for derived values")
                     .put("derivative_filter","causal trailing linear least squares 200ms; minimum 100ms; effective delay approximately half populated window, frequency dependent")
-                    .put("custom_attitude","not enabled; system rotation vector only")
-                    .put("limitations","system attitude is an estimate; acceleration magnitude near g does not prove reliability; sustained turn error unresolved")
+                    .put("custom_attitude","not enabled; Android estimated attitude from selected derived_rotation_type")
+                    .put("limitations","system attitude is an estimate; game rotation vector yaw can drift; acceleration magnitude near g does not prove reliability; sustained turn error unresolved")
                 files=ExperimentFiles(directory,metadata) { error ->
                     handler.post { statusText="记录失败，已保留写入数据：$error"; finish("write_error") }
                 }
@@ -133,7 +144,29 @@ class ImuService : Service(), SensorEventListener {
         val escaped=label.replace("\"","\"\"").replace("\n"," ")
         files?.row("events","${SystemClock.elapsedRealtimeNanos()},${System.currentTimeMillis()},\"$escaped\"\n")
     } }
+    private var zeroPending = false
     fun zero() { handler.post {
+        if(stopping || files==null || zeroPending) return@post
+        zeroPending=true
+        statusText="校零准备：请松开手机，保持车辆竖直静止（1.5 秒后开始采样）"
+        lastUi=SystemClock.elapsedRealtimeNanos()+1_500_000_000L
+        handler.postDelayed({
+            if(stopping || files==null) { zeroPending=false; return@postDelayed }
+            val windowStart=SystemClock.elapsedRealtimeNanos()
+            samples.clear()
+            statusText="正在校零：请保持竖直静止，采集约 2 秒"
+            lastUi=windowStart+2_200_000_000L
+            handler.postDelayed({
+                zeroPending=false
+                if(!stopping && files!=null) {
+                    // Exclude late-delivered events measured before the settling period ended.
+                    while(samples.isNotEmpty() && samples.first.first<windowStart) samples.removeFirst()
+                    calibrateNow()
+                }
+            },2_200)
+        },1_500)
+    } }
+    private fun calibrateNow() {
         try {
             check(samples.size>=30 && samples.last.first-samples.first.first>=1_500_000_000L) { "请保持竖直静止至少 2 秒" }
             check(SystemClock.elapsedRealtimeNanos()-samples.last.first<100_000_000) { "IMU 数据已过期" }
@@ -144,7 +177,8 @@ class ImuService : Service(), SensorEventListener {
             check(abs(sqrt(ImuMath.dot(accMean,accMean))-9.80665)<0.4 && accRms<0.15 && gyroMax<0.04) {
                 "静止检查失败，减小振动并保持车辆竖直；加速度波动 $accRms，角速度峰值 $gyroMax"
             }
-            check(rotation!=null && abs(samples.last.first-rotationNs)<100_000_000) { "缺少新鲜 TYPE_ROTATION_VECTOR 姿态" }
+            // Installation and bias calibration do not use system attitude.
+            // Freshness remains mandatory when deriving orientation-dependent values.
             mount=ImuMath.mount(accMean,forward)
             bias=gyroMean
             calibration=JSONObject().put("time_unix_ms",System.currentTimeMillis())
@@ -158,8 +192,10 @@ class ImuService : Service(), SensorEventListener {
             files?.saveMetadata()
             derivative.clear(); lastRoll=Double.NaN
             mark("zero_calibration")
-        } catch(e: Exception) { statusText="校零失败：${e.message}"; lastUi=SystemClock.elapsedRealtimeNanos()+3_000_000_000 }
-    } }
+            statusText="校零成功，安装方向与陀螺仪零偏已保存"
+            lastUi=SystemClock.elapsedRealtimeNanos()+2_000_000_000L
+        } catch(e: Exception) { statusText="校零失败：${e.message}；请松手并保持竖直静止后重试"; lastUi=SystemClock.elapsedRealtimeNanos()+3_000_000_000 }
+    }
     override fun onAccuracyChanged(sensor: Sensor?,accuracy: Int) {}
     override fun onSensorChanged(event: SensorEvent) {
         if(stopping || files==null) return
@@ -176,24 +212,25 @@ class ImuService : Service(), SensorEventListener {
             files?.row("quaternion_$type","${event.timestamp},${q[1]},${q[2]},${q[3]},${q[0]},$type\n")
         }
         val timing=stats.getOrPut(type) { Timing() }
-        timing.add(event.timestamp,1e9/hz)
+        timing.add(event.timestamp,1e9/hz,now)
         total++
         val values=(0..4).joinToString(",") { event.values.getOrNull(it)?.toString().orEmpty() }
         files?.row("raw_$type","${event.timestamp},$now,${event.accuracy},$values\n")
         val v=DoubleArray(3) { event.values.getOrElse(it) { 0f }.toDouble() }
         when(type) {
-            Sensor.TYPE_ACCELEROMETER -> { accel=v; accelNs=event.timestamp }
-            Sensor.TYPE_ROTATION_VECTOR -> {
+            Sensor.TYPE_ACCELEROMETER -> accelerations.add(event.timestamp,v,event.accuracy)
+            Sensor.TYPE_ROTATION_VECTOR, Sensor.TYPE_GAME_ROTATION_VECTOR -> if(type==rotationSource) {
                 val matrix=FloatArray(9)
                 SensorManager.getRotationMatrixFromVector(matrix,event.values)
-                rotation=DoubleArray(9) { matrix[it].toDouble() }
-                rotationNs=event.timestamp; rotationAccuracy=event.accuracy
+                rotations.add(event.timestamp,DoubleArray(9) { matrix[it].toDouble() },event.accuracy)
+                rotationNs=event.timestamp
             }
             Sensor.TYPE_GYROSCOPE -> {
                 gyro=v
-                val a=accel
-                if(a!=null && event.timestamp-accelNs in 0..50_000_000L) {
-                    samples.add(Triple(event.timestamp,a.copyOf(),v.copyOf()))
+                gyroNs=event.timestamp
+                val a=accelerations.past(event.timestamp)
+                if(a!=null) {
+                    samples.add(Triple(event.timestamp,a.values.copyOf(),v.copyOf()))
                     while(samples.isNotEmpty() && event.timestamp-samples.first.first>2_000_000_000) samples.removeFirst()
                 }
                 derive(event.timestamp,v)
@@ -205,15 +242,22 @@ class ImuService : Service(), SensorEventListener {
                 val detail=stats[id]?.summary() ?: if(manager.getDefaultSensor(id)==null) "设备缺少传感器" else "等待事件"
                 "$id：$detail"
             }
-            statusText="时长 %.1f s · 原始样本 %d\n%s\n%s".format((now-startNs)*1e-9,total,
-                if(mount==null) "未标定，派生值无效" else "已标定 · 系统姿态估计",summary)
+            val state=if(mount==null) "未标定：车辆竖直静止至少 2 秒后点击校零"
+                else if(lastDerivedFlags.isEmpty()) "已标定 · 派生检查通过（系统姿态估计）"
+                else "已标定 · "+describeFlags(lastDerivedFlags)
+            val difference=if(gyroNs!=0L && rotationNs!=0L)
+                "%.1f ms".format((gyroNs-rotationNs)*1e-6) else "—"
+            statusText="时长 %.1f s · 原始样本 %d\n%s\n%s\n最新陀螺仪时间 − 姿态时间：%s（正数表示姿态较旧）".format(
+                (now-startNs)*1e-9,total,state+" · "+rotationLabel,summary,difference)
         }
     }
     @Volatile var derivedText="倾角 — °\n倾角速度 — °/s\n倾角加速度 — °/s²\n线性加速度 — m/s²"
     private fun derive(t: Long,w: DoubleArray) {
         val m=mount
-        val r=rotation
-        val fresh=r!=null && t-rotationNs in 0..50_000_000L
+        val attitude=rotations.past(t)
+        val acceleration=accelerations.past(t)
+        val r=attitude?.values
+        val fresh=r!=null
         var phi=Double.NaN
         var rate=Double.NaN
         var alpha=Double.NaN
@@ -223,7 +267,7 @@ class ImuService : Service(), SensorEventListener {
         lastDerivedNs=t
         if(gap) derivative.clear()
         var flags=if(m==null) "uncalibrated" else if(!fresh) "stale_attitude" else ""
-        if(m!=null && r!=null && fresh) {
+        if(m!=null && r!=null) {
             val worldVehicle=ImuMath.multiply(r,m)
             phi=ImuMath.unwrap(lastRoll,ImuMath.roll(worldVehicle))
             lastRoll=phi
@@ -234,21 +278,35 @@ class ImuService : Service(), SensorEventListener {
             if(gap) flags+="|abnormal_gyro_interval"
             if(!rate.isFinite()) flags+="|euler_singularity"
             if(!alpha.isFinite()) flags+="|derivative_warmup_or_gap"
-            if(accel!=null && t-accelNs in 0..50_000_000L) {
+            if(acceleration!=null) {
                 val gravityDevice=ImuMath.apply(ImuMath.transpose(r),doubleArrayOf(0.0,0.0,9.80665))
-                linear=ImuMath.apply(ImuMath.transpose(m),DoubleArray(3) { accel!![it]-gravityDevice[it] })
+                linear=ImuMath.apply(ImuMath.transpose(m),DoubleArray(3) { acceleration.values[it]-gravityDevice[it] })
                 if(sqrt(ImuMath.dot(linear,linear))>2) flags+="|dynamic_interference"
             } else flags+="|stale_accel"
-            if(rotationAccuracy==SensorManager.SENSOR_STATUS_UNRELIABLE) flags+="|system_unreliable"
+            if(attitude.accuracy==SensorManager.SENSOR_STATUS_UNRELIABLE) flags+="|system_unreliable"
         } else { derivative.clear(); lastRoll=Double.NaN }
         val degrees=180/PI
         angle=phi*degrees
         fun number(v: Double)=if(v.isFinite()) v.toString() else ""
         val nums=listOf(phi*degrees,rate*degrees,alpha*degrees,*linear.toTypedArray(),longitudinal*degrees).joinToString(",") { number(it) }
-        files?.row("derived","$t,$rotationNs,$accelNs,$nums,${calibration?.optLong("timestamp_ns") ?: 0},rotation_vector_accel_gyro,${flags.isEmpty()},$flags\n")
-        derivedText="倾角 %.2f °\n倾角速度 %.2f °/s\n倾角加速度 %.2f °/s²\n线性加速度 x %.3f · y %.3f · z %.3f m/s²\n%s".format(
-            angle,rate*degrees,alpha*degrees,linear[0],linear[1],linear[2],flags)
+        lastDerivedFlags=flags
+        files?.row("derived","$t,${attitude?.timestampNs ?: ""},${acceleration?.timestampNs ?: ""},$nums,${calibration?.optLong("timestamp_ns") ?: 0},$derivedSource,${flags.isEmpty()},$flags\n")
+        fun display(v: Double)=if(v.isFinite()) "%.2f".format(v) else "—"
+        derivedText="倾角 ${display(angle)} °\n倾角速度 ${display(rate*degrees)} °/s\n倾角加速度 ${display(alpha*degrees)} °/s²\n线性加速度 x ${display(linear[0])} · y ${display(linear[1])} · z ${display(linear[2])} m/s²\n$rotationLabel\n${describeFlags(flags)}"
     }
+    private fun describeFlags(flags: String): String = flags.split('|').filter { it.isNotEmpty() }.joinToString("；") {
+        when(it) {
+            "uncalibrated" -> "未标定，派生值无效"
+            "stale_attitude" -> "无可配对的姿态（需陀螺仪时刻之前 50 ms 内的类型 $rotationSource 数据），原始数据仍在记录"
+            "stale_accel" -> "无可配对的加速度（50 ms 内）"
+            "derivative_warmup_or_gap" -> "角加速度窗口预热或缺样"
+            "abnormal_gyro_interval" -> "陀螺仪间隔异常"
+            "euler_singularity" -> "姿态接近欧拉奇异区"
+            "dynamic_interference" -> "动态干扰提示"
+            "system_unreliable" -> "系统报告姿态不可靠"
+            else -> it
+        }
+    }.ifEmpty { "系统姿态估计，检查通过不代表测量真值" }
     fun stopRecording() { handler.post { finish("stopped") } }
     private fun finish(reason: String) {
         if(stopping) return
@@ -279,7 +337,9 @@ class Timing {
     private var squares=0.0
     private var intervals=0L
     private var abnormal=0L
-    fun add(t: Long,period: Double) {
+    private var received=0L
+    fun add(t: Long,period: Double,receivedNs: Long=t) {
+        received=receivedNs
         if(count==0L) first=t
         if(count>0) {
             val dt=(t-previous).toDouble()
@@ -289,10 +349,12 @@ class Timing {
         previous=t; count++
     }
     fun json()=JSONObject().put("samples",count).put("summary",summary())
+        .put("latest_event_ns",previous).put("latest_received_ns",received)
+        .put("latest_delivery_age_ns",received-previous)
     fun summary(): String {
         val rate=if(previous>first) (count-1)*1e9/(previous-first) else 0.0
         val jitter=if(intervals>0) sqrt(max(0.0,squares/intervals-(sum/intervals).pow(2)))*1e-6 else 0.0
-        return "%.1f Hz · σ间隔 %.2f ms · 异常 %d".format(rate,jitter,abnormal)
+        return "%.1f Hz · σ间隔 %.2f ms · 异常 %d · 交付年龄 %.1f ms".format(rate,jitter,abnormal,(received-previous)*1e-6)
     }
 }
 
