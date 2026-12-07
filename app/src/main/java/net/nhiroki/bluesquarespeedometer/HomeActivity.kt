@@ -13,7 +13,7 @@ import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
-/** Three tabs share the same foreground acquisition service. */
+/** Persistent bottom navigation; collection services own experiment state. */
 class HomeActivity: AppCompatActivity() {
     private val main=Handler(Looper.getMainLooper())
     private lateinit var content: LinearLayout
@@ -23,6 +23,8 @@ class HomeActivity: AppCompatActivity() {
     private var selected=0
     private var generation=0
     private var page=0
+    private var imuPanel: ImuPanel?=null
+    private var imuState: Bundle?=null
     private var pending: ((ComparisonService)->Unit)?=null
     private var gps: ComparisonUi.SpeedViews?=null
     private var wheel: ComparisonUi.SpeedViews?=null
@@ -76,6 +78,7 @@ class HomeActivity: AppCompatActivity() {
         preferences.getInt("circumference",2100)
         selected=state?.getInt("tab") ?: intent.getIntExtra("tab",0)
         page=state?.getInt("page") ?: 0
+        imuState=state?.getBundle("imu")
         val root=ComparisonUi.column(this).apply { setBackgroundColor(ComparisonUi.color(this@HomeActivity,R.color.app_background)) }
         val header=ComparisonUi.column(this).apply { val p=ComparisonUi.dp(this@HomeActivity,20); setPadding(p,p,p,ComparisonUi.dp(this@HomeActivity,6)) }
         title=ComparisonUi.text(this,"速度对比",27f,true)
@@ -88,7 +91,7 @@ class HomeActivity: AppCompatActivity() {
         }
         root.addView(actions)
         val nav=LinearLayout(this).apply { setBackgroundColor(ComparisonUi.color(this@HomeActivity,R.color.app_surface)) }
-        listOf("实时对比","实验记录","设置").forEachIndexed { index,label ->
+        listOf("实时对比","实验记录","IMU 实验","设置").forEachIndexed { index,label ->
             val button=Button(this).apply {
                 text=label; textSize=14f; isAllCaps=false
                 minHeight=ComparisonUi.dp(this@HomeActivity,56)
@@ -112,26 +115,45 @@ class HomeActivity: AppCompatActivity() {
         super.onResume(); show(selected); main.post(refresh)
         if(hasPermissions() && ComparisonService.instance==null) ensure {}
     }
-    override fun onPause() { main.removeCallbacks(refresh); super.onPause() }
+    override fun onPause() { imuPanel?.pause(); main.removeCallbacks(refresh); super.onPause() }
+    override fun onDestroy() { imuPanel?.dispose(); super.onDestroy() }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        show(intent.getIntExtra("tab",selected))
+    }
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBundle("imu",imuPanel?.saveState() ?: imuState)
         outState.putInt("tab",selected); outState.putInt("page",page); super.onSaveInstanceState(outState)
     }
     private fun show(index: Int) {
-        selected=index.coerceIn(0,2); generation++
+        imuPanel?.pause()
+        selected=index.coerceIn(0,3); generation++
         content.removeAllViews(); actions.removeAllViews()
         gps=null; wheel=null; status=null; metrics=null; chart=null; record=null; lastButton=null; configStatus=null
-        title.text=listOf("速度对比","实验记录","设置")[selected]
+        title.text=listOf("速度对比","实验记录","IMU 实验","设置")[selected]
+        val selectedEntry=selected
         tabs.forEachIndexed { i,b->
-            b.setTextColor(ComparisonUi.color(this,if(i==selected) R.color.comparison_primary else R.color.comparison_muted))
-            b.setTypeface(null,if(i==selected) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
-            b.isSelected=i==selected
+            b.setTextColor(ComparisonUi.color(this,if(i==selectedEntry) R.color.comparison_primary else R.color.comparison_muted))
+            b.setTypeface(null,if(i==selectedEntry) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+            b.isSelected=i==selectedEntry
         }
-        when(selected) { 0->live(); 1->records(); else->settings() }
+        when(selected) {
+            0->live()
+            1->records()
+            2->{
+                val panel=imuPanel ?: ImuPanel(this,imuState).also { imuPanel=it }
+                content.addView(panel.content)
+                actions.addView(panel.actions)
+                panel.resume()
+            }
+            else->settings()
+        }
     }
     private fun live() {
         val top=ComparisonUi.card(content)
         status=ComparisonUi.text(this,"GPS：等待定位\nGarmin：未连接\n未记录",14f).also { top.addView(it) }
-        ComparisonUi.button(top,"设备连接与设置") { show(2) }
+        ComparisonUi.button(top,"设备连接与设置") { show(3) }
         val speeds=ComparisonUi.speedPair(ComparisonUi.card(content)); gps=speeds.first; wheel=speeds.second
         val plot=ComparisonUi.card(content)
         plot.addView(ComparisonUi.text(this,"最近 60 秒 · 按接收时间展示",16f,true))
@@ -152,7 +174,7 @@ class HomeActivity: AppCompatActivity() {
     }
     private fun recordDialog() {
         val form=ComparisonUi.column(this).apply { val p=ComparisonUi.dp(this@HomeActivity,20); setPadding(p,p,p,p) }
-        val name=ComparisonUi.field(form,"实验名称","GPS 与 Garmin 实验")
+        val name=ComparisonUi.field(form,"实验名称（留空：开始日期时间_speed）")
         val scene=Spinner(this).apply {
             adapter=ArrayAdapter(this@HomeActivity,android.R.layout.simple_spinner_dropdown_item,listOf("加速","减速","匀速","混合"))
             setSelection(3); form.addView(this)
@@ -233,7 +255,7 @@ class HomeActivity: AppCompatActivity() {
         }
         val tools=ComparisonUi.card(content)
         tools.addView(ComparisonUi.text(this,"其他采集工具",18f,true))
-        ComparisonUi.button(tools,"车辆姿态 IMU 实验") { startActivity(Intent(this,ImuActivity::class.java)) }
+        ComparisonUi.button(tools,"车辆姿态 IMU 实验") { show(2) }
         ComparisonUi.button(tools,"独立 GNSS 测速与旧 CSV") { startActivity(Intent(this,MainActivity::class.java)) }
     }
     private fun showDevices() {

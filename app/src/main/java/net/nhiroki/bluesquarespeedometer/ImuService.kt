@@ -52,6 +52,10 @@ class ImuService : Service(), SensorEventListener {
     private var starting = false
     private var lastDerivedNs = 0L
     private val quaternionPrevious = mutableMapOf<Int, FloatArray>()
+    @Volatile var imuDisplay: ImuDisplay? = null
+        private set
+    private val plot = java.util.ArrayDeque<ImuPlotPoint>()
+    private var lastPlotNs = 0L
 
     override fun onBind(intent: Intent?) = null
     override fun onCreate() {
@@ -101,7 +105,7 @@ class ImuService : Service(), SensorEventListener {
                         .put("min_delay_us",sensor?.minDelay).put("power_mA",sensor?.power)
                         .put("is_wake_up",sensor?.isWakeUpSensor))
                 }
-                val metadata=JSONObject().put("schema_version",1).put("experiment_name",name).put("notes",note)
+                val metadata=JSONObject().put("schema_version",1).put("experiment_name",name.ifBlank { java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss",java.util.Locale.ROOT).format(java.util.Date(wall))+"_imu" }).put("notes",note)
                     .put("device",Build.MANUFACTURER+" "+Build.MODEL).put("android",Build.VERSION.RELEASE)
                     .put("sdk",Build.VERSION.SDK_INT).put("app_version",BuildConfig.VERSION_NAME)
                     .put("requested_hz",hz).put("sensors",sensors).put("state","recording")
@@ -290,6 +294,14 @@ class ImuService : Service(), SensorEventListener {
         fun number(v: Double)=if(v.isFinite()) v.toString() else ""
         val nums=listOf(phi*degrees,rate*degrees,alpha*degrees,*linear.toTypedArray(),longitudinal*degrees).joinToString(",") { number(it) }
         lastDerivedFlags=flags
+        // Bounded UI snapshot at 5 Hz, independent of full-rate raw and derived logging.
+        if(t-lastPlotNs>=200_000_000L) {
+            lastPlotNs=t
+            plot.add(ImuPlotPoint((t-startNs)*1e-9,angle))
+            while(plot.isNotEmpty() && (t-startNs)*1e-9-plot.first.seconds>60) plot.removeFirst()
+            imuDisplay=ImuDisplay(angle,rate*degrees,alpha*degrees,linear[0],linear[1],linear[2],
+                rotationLabel+"\n"+describeFlags(flags),plot.toList())
+        }
         files?.row("derived","$t,${attitude?.timestampNs ?: ""},${acceleration?.timestampNs ?: ""},$nums,${calibration?.optLong("timestamp_ns") ?: 0},$derivedSource,${flags.isEmpty()},$flags\n")
         fun display(v: Double)=if(v.isFinite()) "%.2f".format(v) else "—"
         derivedText="倾角 ${display(angle)} °\n倾角速度 ${display(rate*degrees)} °/s\n倾角加速度 ${display(alpha*degrees)} °/s²\n线性加速度 x ${display(linear[0])} · y ${display(linear[1])} · z ${display(linear[2])} m/s²\n$rotationLabel\n${describeFlags(flags)}"

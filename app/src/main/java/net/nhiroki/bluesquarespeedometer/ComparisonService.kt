@@ -301,7 +301,7 @@ class ComparisonService: Service() {
             val directory=File(filesDir,"wheel/experiment_${wall}_$id")
             check(directory.mkdirs()) { "无法创建实验目录" }
             val metadata=JSONObject().put("schema_version",2).put("experiment_id",id)
-                .put("experiment_name",name.ifBlank { "GPS 与 Garmin 实验" }).put("scene",scene).put("notes",notes)
+                .put("experiment_name",name.ifBlank { java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss",java.util.Locale.ROOT).format(java.util.Date(wall))+"_speed" }).put("scene",scene).put("notes",notes)
                 .put("state","recording").put("phone",Build.MANUFACTURER+" "+Build.MODEL)
                 .put("android",Build.VERSION.RELEASE).put("app",BuildConfig.VERSION_NAME)
                 .put("circumference_mm",mm).put("start_unix_ms",wall)
